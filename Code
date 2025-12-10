@@ -1,0 +1,234 @@
+#include "fsl_device_registers.h"
+#include "fsl_gpio.h"
+#include "fsl_iocon.h"
+#include "fsl_debug_console.h"
+#include "pin_mux.h"
+#include "clock_config.h"
+#include "board.h"
+
+#include <stdbool.h>
+#include <string.h>
+#include <stdint.h>
+
+
+
+#define ROW0_GPIO   GPIO
+#define ROW0_PORT   1
+#define ROW0_PIN    5
+
+#define ROW1_GPIO   GPIO
+#define ROW1_PORT   1
+#define ROW1_PIN    8
+
+#define ROW2_GPIO   GPIO
+#define ROW2_PORT   1
+#define ROW2_PIN    10
+
+#define ROW3_GPIO   GPIO
+#define ROW3_PORT   1
+#define ROW3_PIN    11
+
+
+#define COL0_GPIO   GPIO
+#define COL0_PORT   1
+#define COL0_PIN    9
+
+#define COL1_GPIO   GPIO
+#define COL1_PORT   0
+#define COL1_PIN    15
+
+#define COL2_GPIO   GPIO
+#define COL2_PORT   0
+#define COL2_PIN    18
+
+#define COL3_GPIO   GPIO
+#define COL3_PORT   0
+#define COL3_PIN    6
+
+
+#define LED_RED_GPIO    GPIO
+#define LED_RED_PORT    1
+#define LED_RED_PIN     6
+
+#define LED_GREEN_GPIO  GPIO
+#define LED_GREEN_PORT  1
+#define LED_GREEN_PIN   7
+
+#define PASSCODE_LENGTH 4
+
+
+static const char keymap[4][4] =
+{
+    {'1','2','3','A'},
+    {'4','5','6','B'},
+    {'7','8','9','C'},
+    {'*','0','#','D'}
+};
+
+
+static void setLED(bool redOn, bool greenOn)
+{
+    
+    GPIO_PinWrite(LED_RED_GPIO,   LED_RED_PORT,   LED_RED_PIN,   redOn   ? 0 : 1);
+    GPIO_PinWrite(LED_GREEN_GPIO, LED_GREEN_PORT, LED_GREEN_PIN, greenOn ? 0 : 1);
+}
+
+static void keypad_init(void)
+{
+    gpio_pin_config_t row_cfg = { kGPIO_DigitalOutput, 1 };  // default HIGH
+    gpio_pin_config_t col_cfg = { kGPIO_DigitalInput,  0 };  // input
+
+    
+    GPIO_PinInit(ROW0_GPIO, ROW0_PORT, ROW0_PIN, &row_cfg);
+    GPIO_PinInit(ROW1_GPIO, ROW1_PORT, ROW1_PIN, &row_cfg);
+    GPIO_PinInit(ROW2_GPIO, ROW2_PORT, ROW2_PIN, &row_cfg);
+    GPIO_PinInit(ROW3_GPIO, ROW3_PORT, ROW3_PIN, &row_cfg);
+
+    
+    GPIO_PinInit(COL0_GPIO, COL0_PORT, COL0_PIN, &col_cfg);
+    GPIO_PinInit(COL1_GPIO, COL1_PORT, COL1_PIN, &col_cfg);
+    GPIO_PinInit(COL2_GPIO, COL2_PORT, COL2_PIN, &col_cfg);
+    GPIO_PinInit(COL3_GPIO, COL3_PORT, COL3_PIN, &col_cfg);
+}
+
+/* ==== Keypad scan ==== */
+static char keypad_getkey(void)
+{
+    static char lastKey = 0;   // 0 = no key previously pressed
+    char key = 0;
+
+    
+    for (int row = 0; row < 4; row++)
+    {
+        
+        GPIO_PinWrite(ROW0_GPIO, ROW0_PORT, ROW0_PIN, 1);
+        GPIO_PinWrite(ROW1_GPIO, ROW1_PORT, ROW1_PIN, 1);
+        GPIO_PinWrite(ROW2_GPIO, ROW2_PORT, ROW2_PIN, 1);
+        GPIO_PinWrite(ROW3_GPIO, ROW3_PORT, ROW3_PIN, 1);
+
+        
+        switch (row)
+        {
+            case 0: GPIO_PinWrite(ROW0_GPIO, ROW0_PORT, ROW0_PIN, 0); break;
+            case 1: GPIO_PinWrite(ROW1_GPIO, ROW1_PORT, ROW1_PIN, 0); break;
+            case 2: GPIO_PinWrite(ROW2_GPIO, ROW2_PORT, ROW2_PIN, 0); break;
+            case 3: GPIO_PinWrite(ROW3_GPIO, ROW3_PORT, ROW3_PIN, 0); break;
+        }
+
+        
+        for (volatile int d = 0; d < 2000; d++) { __NOP(); }
+
+        
+        if (!GPIO_PinRead(COL0_GPIO, COL0_PORT, COL0_PIN))
+        {
+            key = keymap[row][0];
+            break;
+        }
+        if (!GPIO_PinRead(COL1_GPIO, COL1_PORT, COL1_PIN))
+        {
+            key = keymap[row][1];
+            break;
+        }
+        if (!GPIO_PinRead(COL2_GPIO, COL2_PORT, COL2_PIN))
+        {
+            key = keymap[row][2];
+            break;
+        }
+        GPIO_PinRead(COL3_GPIO, COL3_PORT, COL3_PIN)==0;//So A doesnt print forever
+
+    }
+
+    //will only detect one key press
+    if (key != 0 && lastKey == 0)
+    {
+        lastKey = key;
+        return key;
+    }
+
+    
+    if (key == 0)
+    {
+        lastKey = 0;
+    }
+
+    
+    return 0;
+}
+
+
+int main(void)
+{
+   
+    BOARD_InitBootPins();
+    BOARD_BootClockPLL150M();
+    BOARD_InitDebugConsole();
+
+    
+    gpio_pin_config_t led_cfg = { kGPIO_DigitalOutput, 1 };
+    GPIO_PinInit(LED_RED_GPIO,   LED_RED_PORT,   LED_RED_PIN,   &led_cfg);
+    GPIO_PinInit(LED_GREEN_GPIO, LED_GREEN_PORT, LED_GREEN_PIN, &led_cfg);
+
+    //Red is on to show that we are in normal world
+    setLED(true, false);
+
+    
+    keypad_init();
+
+    PRINTF("\r\n== Keypad Demo ==\r\n");
+    PRINTF("Press digits, '#' submits PIN, '*' clears.\r\n");
+
+    static char pin[PASSCODE_LENGTH] = {0};
+    uint8_t index = 0;
+
+    while (1)
+    {
+        char key = keypad_getkey();
+        if (!key)
+            continue;
+
+       
+        for (volatile int d = 0; d < 20000; d++) { __NOP(); }
+
+        PRINTF("%c", key);
+
+        if (key == '*')
+        {
+            index = 0;
+            memset(pin, 0, sizeof(pin));
+            setLED(false, false);
+            PRINTF("\r\nCleared.\r\n");
+            continue;
+        }
+
+        if (key == '#')
+        {
+            if (index == PASSCODE_LENGTH)
+            {
+                if (memcmp(pin, "1234", PASSCODE_LENGTH) == 0)
+                {
+                    PRINTF("\r\nACCESS GRANTED\r\n");
+                    setLED(false, true);  // green
+                }
+                else
+                {
+                    PRINTF("\r\nINVALID PASSCODE\r\n");
+                    setLED(true, false);  // red
+                }
+            }
+            else
+            {
+                PRINTF("\r\nEnter exactly %u digits\r\n", PASSCODE_LENGTH);
+                setLED(true, false);
+            }
+            index = 0;
+            memset(pin, 0, sizeof(pin));
+            continue;
+        }
+
+        if ((key >= '0') && (key <= '9') && (index < PASSCODE_LENGTH))
+        {
+            pin[index++] = key;
+        }
+    }
+}
+
